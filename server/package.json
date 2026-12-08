@@ -1,0 +1,17 @@
+{
+  "name": "device-cloud-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Embedded device telemetry cloud - phase 1 skeleton",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "aedes": "^0.51.3",
+    "express": "^4.21.2",
+    "mqtt": "^5.17.0",
+    "ws": "^8.18.1"
+  }
+}

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设备云平台 · 实时看板</title>
+<style>
+  :root { --bg:#f7f8fa; --card:#fff; --line:#e2e5ea; --text:#23272f; --muted:#6b7280;
+          --blue:#2563eb; --green:#059669; --amber:#d97706; --red:#dc2626; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:14px 24px;
+           display:flex; align-items:center; justify-content:space-between; }
+  h1 { font-size:17px; font-weight:600; margin:0; }
+  .badge { font-size:12px; padding:3px 10px; border-radius:12px; background:#eef2ff; color:var(--blue); }
+  main { max-width:1240px; margin:20px auto; padding:0 20px;
+         display:grid; grid-template-columns:1fr 340px; gap:18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px;
+          padding:16px 18px; margin-bottom:18px; }
+  .card h2 { font-size:14px; margin:0 0 12px; font-weight:600; }
+  .row { display:flex; gap:18px; flex-wrap:wrap; }
+  .kpi { flex:1; min-width:110px; }
+  .kpi .label { font-size:12px; color:var(--muted); }
+  .kpi .value { font-size:22px; font-weight:600; margin-top:2px; }
+  canvas { width:100%; height:230px; display:block; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  .online { color:var(--green); } .offline { color:var(--muted); }
+  .param { display:flex; align-items:center; gap:10px; margin:10px 0; }
+  .param label { width:56px; font-size:13px; color:var(--muted); }
+  .param input[type=range] { flex:1; }
+  .param output { width:52px; text-align:right; font-variant-numeric:tabular-nums; }
+  button { background:var(--blue); color:#fff; border:0; border-radius:6px;
+           padding:9px 14px; cursor:pointer; font-size:13px; width:100%; }
+  button:disabled { background:#9ca3af; }
+  #status { font-size:12px; color:var(--muted); min-height:20px; margin-top:8px; }
+  .log { font:12px/1.7 ui-monospace, Consolas, monospace; max-height:150px; overflow:auto; }
+  .log div { border-bottom:1px dashed var(--line); padding:3px 0; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>设备云平台 · 实时看板</h1>
+  <span class="badge">协议 v1 · 阶段一</span>
+</header>
+<main>
+  <section>
+    <div class="card">
+      <h2>实时状态</h2>
+      <div class="row" id="kpis">
+        <div class="kpi"><div class="label">在线设备</div><div class="value" id="kpi-online">0</div></div>
+        <div class="kpi"><div class="label">球位置 (mm)</div><div class="value" id="kpi-pos">—</div></div>
+        <div class="kpi"><div class="label">球速度 (mm/s)</div><div class="value" id="kpi-vel">—</div></div>
+        <div class="kpi"><div class="label">舵机 (μs)</div><div class="value" id="kpi-servo">—</div></div>
+        <div class="kpi"><div class="label">异常帧</div><div class="value" id="kpi-invalid">0</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>球位置曲线（最近 120 点）</h2>
+      <canvas id="chart"></canvas>
+    </div>
+    <div class="card">
+      <h2>设备</h2>
+      <table><thead><tr><th>设备</th><th>状态</th><th>最后 seq</th><th>收包数</th><th>seq 异常</th></tr></thead>
+      <tbody id="devices"><tr><td colspan="5">等待数据…</td></tr></tbody></table>
+    </div>
+  </section>
+  <aside>
+    <div class="card">
+      <h2>在线调参</h2>
+      <div class="param"><label>kp</label><input type="range" id="kp" min="0" max="20" step="0.1" value="2.5"><output id="kp-v">2.5</output></div>
+      <div class="param"><label>ki</label><input type="range" id="ki" min="0" max="5" step="0.01" value="0.12"><output id="ki-v">0.12</output></div>
+      <div class="param"><label>kd</label><input type="range" id="kd" min="0" max="5" step="0.01" value="0.4"><output id="kd-v">0.40</output></div>
+      <div class="param"><label>target</label><input type="range" id="target" min="-100" max="100" step="1" value="0"><output id="target-v">0</output></div>
+      <div class="param"><label>rateHz</label><input type="range" id="rateHz" min="1" max="50" step="1" value="20"><output id="rateHz-v">20</output></div>
+      <p style="font-size:12px;color:var(--muted);margin:12px 0 8px">
+        选择设备：<select id="device-select" style="width:100%;padding:6px"><option value="">—</option></select>
+      </p>
+      <button id="send">下发参数</button>
+      <div id="status">未连接</div>
+    </div>
+    <div class="card">
+      <h2>事件日志</h2>
+      <div class="log" id="events"></div>
+    </div>
+  </aside>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let points = [];
+let selectedDevice = '';
+
+for (const key of ['kp', 'ki', 'kd', 'target', 'rateHz']) {
+  $(key).addEventListener('input', () => { $(key + '-v').textContent = $(key).value; });
+}
+
+function drawChart() {
+  const canvas = $('chart');
+  const ctx = canvas.getContext('2d');
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = '#e2e5ea'; ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = h - i * h / 4;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+  if (points.length < 2) return;
+  const max = Math.max(20, ...points.map(p => Math.abs(p)));
+  ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 2; ctx.beginPath();
+  points.forEach((p, i) => {
+    const x = i * w / (points.length - 1);
+    const y = h / 2 - (p / max) * (h / 2 - 10);
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.stroke();
+}
+window.addEventListener('resize', drawChart);
+
+function renderDevices(devices) {
+  const tbody = $('devices');
+  tbody.innerHTML = devices.length ? devices.map(d => `
+    <tr><td>${d.deviceId}</td>
+        <td class="${d.online ? 'online' : 'offline'}">${d.online ? '在线' : '离线'}</td>
+        <td>${d.lastSeq ?? '—'}</td><td>${d.rxCount}</td><td>${d.seqAnomaly}</td></tr>`).join('')
+    : '<tr><td colspan="5">等待数据…</td></tr>';
+  const select = $('device-select');
+  const prev = select.value || selectedDevice;
+  select.innerHTML = devices.map(d => `<option value="${d.deviceId}">${d.deviceId}</option>`).join('');
+  if (prev && devices.some(d => d.deviceId === prev)) select.value = prev;
+  selectedDevice = select.value;
+}
+
+function appendEvent(level, code, msg) {
+  const el = $('events');
+  const line = document.createElement('div');
+  line.textContent = `[${level}] ${code} ${msg || ''}`;
+  el.prepend(line);
+  while (el.children.length > 40) el.lastChild.remove();
+}
+
+function handleMessage(msg) {
+  let m;
+  try { m = JSON.parse(msg.data); } catch { return; }
+  if (m.type === 'snapshot') {
+    renderDevices(m.devices || []);
+    $('kpi-invalid').textContent = m.counters?.invalid ?? 0;
+    $('status').textContent = 'WebSocket 已连接';
+  } else if (m.type === 'telemetry') {
+    const d = m.data;
+    $('kpi-pos').textContent = d.ball.pos.toFixed(1);
+    $('kpi-vel').textContent = d.ball.vel.toFixed(1);
+    $('kpi-servo').textContent = d.ctrl.servo;
+    points.push(d.ball.pos);
+    if (points.length > 120) points.shift();
+    drawChart();
+  } else if (m.type === 'status') {
+    $('status').textContent = `WebSocket 已连接 · ${m.data.online ? '设备在线' : '设备离线'}`;
+  } else if (m.type === 'params/ack') {
+    $('status').textContent = `参数${m.data.accepted ? '已生效' : '被拒绝'} · ${m.data.requestId}`;
+    appendEvent(m.data.accepted ? 'INFO' : 'ERROR', 'PARAM_ACK', m.data.reason || '');
+  } else if (m.type === 'event') {
+    appendEvent(m.data.level, m.data.code, m.data.msg);
+  }
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onmessage = handleMessage;
+  ws.onclose = () => {
+    $('status').textContent = '连接断开，2 秒后重连';
+    setTimeout(connect, 2000);
+  };
+}
+connect();
+
+$('send').addEventListener('click', async () => {
+  const id = $('device-select').value;
+  if (!id) { $('status').textContent = '请先选择设备'; return; }
+  const params = {};
+  for (const key of ['kp', 'ki', 'kd', 'target', 'rateHz']) params[key] = Number($(key).value);
+  $('status').textContent = '下发中…';
+  try {
+    const res = await fetch(`/api/devices/${encodeURIComponent(id)}/params`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ params })
+    });
+    const body = await res.json();
+    $('status').textContent = res.ok ? `已下发 ${body.requestId}，等待设备确认` : `失败：${body.error}`;
+  } catch (e) {
+    $('status').textContent = `网络错误：${e.message}`;
+  }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,156 @@
+"""模拟平衡滚球设备：按 PROTOCOL.md 上报遥测，订阅参数下发。
+
+没有硬件时用它跑通全链路；后续换成真 MCU 只需替换物理层，报文不变。
+
+用法：
+    pip install paho-mqtt
+    python simulate.py --device SIM-001 --target 0
+"""
+
+import argparse
+import json
+import math
+import random
+import time
+import uuid
+
+import paho.mqtt.client as mqtt
+
+PREFIX = "dclab/v1"
+DEFAULT_PARAMS = {"kp": 2.5, "ki": 0.12, "kd": 0.4, "target": 0.0, "rateHz": 20}
+
+
+class BallPlant:
+    """一阶+扰动简化模型，仅为产生可信曲线，不追求物理精确。"""
+
+    def __init__(self):
+        self.pos = 0.0
+        self.vel = 0.0
+        self.servo = 1500
+        self.t = 0.0
+
+    def step(self, kp, ki, kd, target, dt):
+        # 简单 PD 控制：球位置偏差驱动舵机，舵机反向影响球加速度
+        error = target - self.pos
+        self.integral = getattr(self, "integral", 0.0) + error * dt
+        self.integral = max(-10, min(10, self.integral))
+        servo_cmd = 1500 + kp * error + ki * self.integral - kd * self.vel * 0.02
+        self.servo = int(max(500, min(2500, servo_cmd)))
+        accel = -(self.servo - 1500) * 0.004 - self.vel * 0.6 + random.gauss(0, 0.35)
+        self.vel += accel * dt
+        self.pos += self.vel * dt
+        self.pos = max(-190, min(190, self.pos))
+        self.t += dt
+        return self.pos, self.vel
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--device", default="SIM-001")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=1883)
+    parser.add_argument("--seconds", type=float, default=0, help="0 means forever")
+    args = parser.parse_args()
+
+    device = args.device
+    params = dict(DEFAULT_PARAMS)
+    seq = 0
+    started = time.time()
+    plant = BallPlant()
+
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"{device}-sim")
+    will_payload = json.dumps({"v": 1, "online": False, "ts": int(time.time() * 1000), "reason": "lwt"})
+    client.will_set(f"{PREFIX}/{device}/status", will_payload, qos=1, retain=True)
+
+    def on_connect(c, userdata, flags, reason_code, properties=None):
+        print(f"[sim] connected: {reason_code}")
+        c.subscribe(f"{PREFIX}/{device}/params/set", qos=1)
+        c.publish(
+            f"{PREFIX}/{device}/status",
+            json.dumps({"v": 1, "online": True, "ts": int(time.time() * 1000)}),
+            qos=1, retain=True
+        )
+
+    def on_message(c, userdata, msg):
+        nonlocal params
+        try:
+            body = json.loads(msg.payload.decode("utf-8"))
+            incoming = body.get("params", {})
+            limits = {
+                "kp": (0, 20), "ki": (0, 5), "kd": (0, 5),
+                "target": (-100, 100), "rateHz": (1, 50)
+            }
+            accepted = all(
+                k in incoming and isinstance(incoming[k], (int, float))
+                and limits[k][0] <= incoming[k] <= limits[k][1]
+                for k in limits
+            )
+            if accepted:
+                params.update(incoming)
+            c.publish(
+                f"{PREFIX}/{device}/params/ack",
+                json.dumps({
+                    "v": 1,
+                    "ts": int(time.time() * 1000),
+                    "requestId": body.get("requestId", ""),
+                    "accepted": accepted,
+                    "applied": params if accepted else {},
+                    "reason": "" if accepted else "missing or invalid params"
+                }),
+                qos=1
+            )
+            print(f"[sim] params -> {params}, accepted={accepted}")
+        except Exception as exc:
+            print(f"[sim] bad params frame: {exc}")
+
+    client.on_connect = on_connect
+    client.on_message = on_message
+    client.connect(args.host, args.port, keepalive=30)
+    client.loop_start()
+
+    try:
+        while True:
+            if args.seconds and time.time() - started > args.seconds:
+                break
+            dt = 1.0 / params["rateHz"]
+            pos, vel = plant.step(
+                params["kp"], params["ki"], params["kd"], params["target"], dt
+            )
+            seq += 1
+            frame = {
+                "v": 1,
+                "ts": int(time.time() * 1000),
+                "seq": seq,
+                "deviceId": device,
+                "state": "RUN",
+                "imu": {
+                    "ax": round(random.gauss(0, 0.05), 3),
+                    "ay": round(random.gauss(0, 0.05), 3),
+                    "az": round(9.81 + random.gauss(0, 0.02), 3),
+                    "pitch": round(plant.servo * 0.001, 3),
+                    "roll": round(random.gauss(0, 0.2), 3)
+                },
+                "ball": {"pos": round(pos, 2), "vel": round(vel, 2)},
+                "ctrl": {
+                    "servo": plant.servo,
+                    "pwmL": int(max(-1000, min(1000, vel * 20))),
+                    "pwmR": int(max(-1000, min(1000, -vel * 20)))
+                },
+                "batt": round(3.9 + random.uniform(-0.05, 0.05), 3)
+            }
+            client.publish(f"{PREFIX}/{device}/telemetry", json.dumps(frame), qos=0)
+            time.sleep(dt)
+    except KeyboardInterrupt:
+        print("\n[sim] stopping")
+    finally:
+        client.publish(
+            f"{PREFIX}/{device}/status",
+            json.dumps({"v": 1, "online": False, "ts": int(time.time() * 1000), "reason": "shutdown"}),
+            qos=1, retain=True
+        )
+        client.loop_stop()
+        client.disconnect()
+
+
+if __name__ == "__main__":
+    main()
