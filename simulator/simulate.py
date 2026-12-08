@@ -50,6 +50,10 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=1883)
     parser.add_argument("--seconds", type=float, default=0, help="0 means forever")
+    parser.add_argument("--fault-at", type=int, default=0,
+                        help="第 N 帧触发故障，0 表示不注入")
+    parser.add_argument("--fault-duration", type=int, default=40,
+                        help="故障持续帧数")
     args = parser.parse_args()
 
     device = args.device
@@ -57,6 +61,7 @@ def main():
     seq = 0
     started = time.time()
     plant = BallPlant()
+    fault_active = False
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"{device}-sim")
     will_payload = json.dumps({"v": 1, "online": False, "ts": int(time.time() * 1000), "reason": "lwt"})
@@ -70,6 +75,16 @@ def main():
             json.dumps({"v": 1, "online": True, "ts": int(time.time() * 1000)}),
             qos=1, retain=True
         )
+
+    def publish_event(level, code, msg):
+        event = {
+            "v": 1,
+            "ts": int(time.time() * 1000),
+            "level": level,
+            "code": code,
+            "msg": msg
+        }
+        client.publish(f"{PREFIX}/{device}/event", json.dumps(event), qos=1)
 
     def on_message(c, userdata, msg):
         nonlocal params
@@ -117,12 +132,33 @@ def main():
                 params["kp"], params["ki"], params["kd"], params["target"], dt
             )
             seq += 1
+
+            # ① 记录本帧的状态转换
+            just_faulted = args.fault_at and seq == args.fault_at
+            just_recovered = fault_active and seq == args.fault_at + args.fault_duration
+            if just_faulted:
+                fault_active = True
+            if just_recovered:
+                fault_active = False
+
+            # ② 算出这一帧要上报的位置，event 和 telemetry 共用
+            report_pos = pos
+            if fault_active:
+                progress = (seq - args.fault_at) / max(args.fault_duration, 1)
+                report_pos = min(pos + progress * 200, 190)
+
+            # ③ 发 event，msg 用 report_pos
+            if just_faulted:
+                publish_event("ERROR", "BALL_OUT_OF_RANGE", f"pos={report_pos:.1f}mm")
+            if just_recovered:
+                publish_event("INFO", "RECOVERED", f"pos={report_pos:.1f}mm")
+
             frame = {
                 "v": 1,
                 "ts": int(time.time() * 1000),
                 "seq": seq,
                 "deviceId": device,
-                "state": "RUN",
+                "state": "FAULT" if fault_active else "RUN",
                 "imu": {
                     "ax": round(random.gauss(0, 0.05), 3),
                     "ay": round(random.gauss(0, 0.05), 3),
@@ -130,7 +166,7 @@ def main():
                     "pitch": round(plant.servo * 0.001, 3),
                     "roll": round(random.gauss(0, 0.2), 3)
                 },
-                "ball": {"pos": round(pos, 2), "vel": round(vel, 2)},
+                "ball": {"pos": round(report_pos, 2), "vel": round(vel, 2)},
                 "ctrl": {
                     "servo": plant.servo,
                     "pwmL": int(max(-1000, min(1000, vel * 20))),

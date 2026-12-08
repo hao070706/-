@@ -8,7 +8,7 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import {
   openDatabase, listDevices, listTelemetry, getLatestParams, listEvents,
-  getCounters, insertTelemetry, setDeviceOnline, markSeqAnomaly, markClockSkew,
+  getCounters, insertTelemetry, setDeviceOnline, resetSeqBaseline, markSeqAnomaly, markClockSkew,
   addEvent, addCounter, saveParamSet, ackParamSet, pruneTelemetry
 } from './db.js';
 import {
@@ -156,6 +156,8 @@ client.on('message', (topic, raw) => {
     const check = validateStatus(payload);
     if (!check.ok) { addCounter(db, 'invalid'); return; }
     setDeviceOnline(db, t.status, payload.online, Date.now());
+    // 上线即新会话：模拟器/真机重启后 seq 会从 1 重新计数，重置基线避免误判为回退
+    if (payload.online) resetSeqBaseline(db, t.status);
     broadcast({ type: 'status', deviceId: t.status, data: payload });
     return;
   }

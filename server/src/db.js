@@ -113,6 +113,13 @@ export function setDeviceOnline(db, deviceId, online, recvAt) {
     .run(online ? 1 : 0, recvAt, deviceId);
 }
 
+// 设备上线代表新会话开始，seq 从初值重启，清掉上一会话的对比基线
+export function resetSeqBaseline(db, deviceId) {
+  upsertDevice(db, deviceId);
+  db.prepare('UPDATE device_state SET last_seq = NULL, last_ts = NULL WHERE device_id = ?')
+    .run(deviceId);
+}
+
 export function markSeqAnomaly(db, deviceId) {
   upsertDevice(db, deviceId);
   db.prepare('UPDATE device_state SET seq_anomaly = seq_anomaly + 1 WHERE device_id = ?').run(deviceId);

@@ -132,7 +132,13 @@ function renderDevices(devices) {
   const select = $('device-select');
   const prev = select.value || selectedDevice;
   select.innerHTML = devices.map(d => `<option value="${d.deviceId}">${d.deviceId}</option>`).join('');
-  if (prev && devices.some(d => d.deviceId === prev)) select.value = prev;
+  if (prev && devices.some(d => d.deviceId === prev)) {
+    select.value = prev;
+  } else if (devices.length) {
+    // 首次加载默认选最近活跃的设备，而不是列表第一个（离线老设备往往没有看点）
+    const freshest = devices.slice().sort((a, b) => (b.lastRecv || 0) - (a.lastRecv || 0))[0];
+    select.value = freshest.deviceId;
+  }
   selectedDevice = select.value;
 }
 
@@ -144,6 +150,38 @@ function appendEvent(level, code, msg) {
   while (el.children.length > 40) el.lastChild.remove();
 }
 
+// 从 REST API 回填历史：WebSocket 只推连接之后的新数据，页面刷新前的点要靠这里补回来
+async function loadHistory(deviceId) {
+  if (!deviceId) return;
+  try {
+    const [telRes, evRes] = await Promise.all([
+      fetch(`/api/devices/${encodeURIComponent(deviceId)}/telemetry?limit=120`),
+      fetch(`/api/devices/${encodeURIComponent(deviceId)}/events?limit=50`)
+    ]);
+    const rows = await telRes.json();
+    // API 按 id DESC 返回（最新在前），曲线要按时间正序，所以反转
+    points = rows.slice().reverse().map(r => r.ballPos).filter(v => v != null);
+    drawChart();
+    if (rows.length) {
+      const last = rows[0];
+      $('kpi-pos').textContent = last.ballPos != null ? last.ballPos.toFixed(1) : '—';
+      $('kpi-vel').textContent = last.ballVel != null ? last.ballVel.toFixed(1) : '—';
+      $('kpi-servo').textContent = last.servo ?? '—';
+    }
+    const events = await evRes.json();
+    const el = $('events');
+    el.innerHTML = '';
+    // events 同样最新在前，顺序 append 即可保持"最新在最上"
+    for (const e of events) {
+      const line = document.createElement('div');
+      line.textContent = `[${e.level}] ${e.code} ${e.msg || ''}`;
+      el.appendChild(line);
+    }
+  } catch (e) {
+    // 回填失败不影响实时推送，静默处理
+  }
+}
+
 function handleMessage(msg) {
   let m;
   try { m = JSON.parse(msg.data); } catch { return; }
@@ -151,7 +189,10 @@ function handleMessage(msg) {
     renderDevices(m.devices || []);
     $('kpi-invalid').textContent = m.counters?.invalid ?? 0;
     $('status').textContent = 'WebSocket 已连接';
+    loadHistory($('device-select').value);
   } else if (m.type === 'telemetry') {
+    // 只画当前选中设备，避免多设备同时上报时曲线串线
+    if (m.deviceId && selectedDevice && m.deviceId !== selectedDevice) return;
     const d = m.data;
     $('kpi-pos').textContent = d.ball.pos.toFixed(1);
     $('kpi-vel').textContent = d.ball.vel.toFixed(1);
@@ -179,6 +220,12 @@ function connect() {
   };
 }
 connect();
+
+$('device-select').addEventListener('change', () => {
+  points = [];
+  drawChart();
+  loadHistory($('device-select').value);
+});
 
 $('send').addEventListener('click', async () => {
   const id = $('device-select').value;

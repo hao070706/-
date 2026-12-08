@@ -1,0 +1,79 @@
+- generic [active] [ref=e1]:
+  - banner [ref=e2]:
+    - heading "设备云平台 · 实时看板" [level=1] [ref=e3]
+    - generic [ref=e4]: 协议 v1 · 阶段一
+  - main [ref=e5]:
+    - generic [ref=e6]:
+      - generic [ref=e7]:
+        - heading "实时状态" [level=2] [ref=e8]
+        - generic [ref=e9]:
+          - generic [ref=e10]:
+            - generic [ref=e11]: 在线设备
+            - generic [ref=e12]: "0"
+          - generic [ref=e13]:
+            - generic [ref=e14]: 球位置 (mm)
+            - generic [ref=e15]: —
+          - generic [ref=e16]:
+            - generic [ref=e17]: 球速度 (mm/s)
+            - generic [ref=e18]: —
+          - generic [ref=e19]:
+            - generic [ref=e20]: 舵机 (μs)
+            - generic [ref=e21]: —
+          - generic [ref=e22]:
+            - generic [ref=e23]: 异常帧
+            - generic [ref=e24]: "0"
+      - heading "球位置曲线（最近 120 点）" [level=2] [ref=e26]
+      - generic [ref=e28]:
+        - heading "设备" [level=2] [ref=e29]
+        - table [ref=e30]:
+          - rowgroup [ref=e31]:
+            - row [ref=e32]:
+              - columnheader "设备" [ref=e33]
+              - columnheader "状态" [ref=e34]
+              - columnheader "最后 seq" [ref=e35]
+              - columnheader "收包数" [ref=e36]
+              - columnheader "seq 异常" [ref=e37]
+          - rowgroup [ref=e38]:
+            - row [ref=e39]:
+              - cell "SIM-001" [ref=e40]
+              - cell "离线" [ref=e41]
+              - cell "8653" [ref=e42]
+              - cell "8653" [ref=e43]
+              - cell "0" [ref=e44]
+            - row [ref=e45]:
+              - cell "SIM-VERIFY" [ref=e46]
+              - cell "在线" [ref=e47]
+              - cell "80" [ref=e48]
+              - cell "80" [ref=e49]
+              - cell "0" [ref=e50]
+    - complementary [ref=e51]:
+      - generic [ref=e52]:
+        - heading "在线调参" [level=2] [ref=e53]
+        - generic [ref=e54]:
+          - generic [ref=e55]: kp
+          - slider [ref=e56]: "2.5"
+          - status [ref=e57]: "2.5"
+        - generic [ref=e58]:
+          - generic [ref=e59]: ki
+          - slider [ref=e60]: "0.12"
+          - status [ref=e61]: "0.12"
+        - generic [ref=e62]:
+          - generic [ref=e63]: kd
+          - slider [ref=e64]: "0.4"
+          - status [ref=e65]: "0.40"
+        - generic [ref=e66]:
+          - generic [ref=e67]: target
+          - slider [ref=e68]: "0"
+          - status [ref=e69]: "0"
+        - generic [ref=e70]:
+          - generic [ref=e71]: rateHz
+          - slider [ref=e72]: "20"
+          - status [ref=e73]: "20"
+        - paragraph [ref=e74]:
+          - text: 选择设备：
+          - combobox [ref=e75]:
+            - option "SIM-001" [selected]
+            - option "SIM-VERIFY"
+        - button "下发参数" [ref=e76] [cursor=pointer]
+        - generic [ref=e77]: WebSocket 已连接
+      - heading "事件日志" [level=2] [ref=e79]
