@@ -6,3 +6,7 @@ data/
 __pycache__/
 *.pyc
 .DS_Store
+.playwright-cli/
+*.yml
+dashboard-*.png
+verify_fault.mjs
