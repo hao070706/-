@@ -24,6 +24,13 @@
   .kpi .label { font-size:12px; color:var(--muted); }
   .kpi .value { font-size:22px; font-weight:600; margin-top:2px; }
   canvas { width:100%; height:230px; display:block; }
+  .stage3d-wrap { position:relative; border-radius:8px; overflow:hidden; background:linear-gradient(180deg,#0f172a 0%,#1e293b 100%); }
+  #scene3d { width:100%; height:290px; display:block; cursor:grab; }
+  #scene3d:active { cursor:grabbing; }
+  .hud3d { position:absolute; top:10px; left:12px; display:flex; gap:10px; flex-wrap:wrap; pointer-events:none;
+           font:12px/1.4 ui-monospace, Consolas, monospace; color:#e2e8f0; }
+  .hud3d span { background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.25); padding:2px 8px; border-radius:6px; }
+  .hud3d-tip { position:absolute; bottom:8px; right:10px; font-size:11px; color:#94a3b8; pointer-events:none; }
   table { width:100%; border-collapse:collapse; font-size:13px; }
   th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
   th { color:var(--muted); font-weight:500; }
@@ -36,6 +43,9 @@
            padding:9px 14px; cursor:pointer; font-size:13px; width:100%; }
   button:disabled { background:#9ca3af; }
   #status { font-size:12px; color:var(--muted); min-height:20px; margin-top:8px; }
+  #status.warn { color:var(--amber); }
+  #status.err { color:var(--red); }
+  #status.ok { color:var(--green); }
   .log { font:12px/1.7 ui-monospace, Consolas, monospace; max-height:150px; overflow:auto; }
   .log div { border-bottom:1px dashed var(--line); padding:3px 0; }
   @media (max-width:900px) { main { grid-template-columns:1fr; } }
@@ -56,6 +66,19 @@
         <div class="kpi"><div class="label">球速度 (mm/s)</div><div class="value" id="kpi-vel">—</div></div>
         <div class="kpi"><div class="label">舵机 (μs)</div><div class="value" id="kpi-servo">—</div></div>
         <div class="kpi"><div class="label">异常帧</div><div class="value" id="kpi-invalid">0</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>3D 平衡滚球模型</h2>
+      <div class="stage3d-wrap">
+        <canvas id="scene3d"></canvas>
+        <div class="hud3d">
+          <span id="hud-pos">位置: 0.0 mm</span>
+          <span id="hud-target">目标: 0 mm</span>
+          <span id="hud-pitch">倾角: 0.0°</span>
+          <span id="hud-state">状态: —</span>
+        </div>
+        <div class="hud3d-tip">拖拽旋转视角 · 双击重置</div>
       </div>
     </div>
     <div class="card">
@@ -92,6 +115,294 @@
 const $ = (id) => document.getElementById(id);
 let points = [];
 let selectedDevice = '';
+const deviceMap = new Map();
+let pendingAck = null;
+
+function setStatus(text, tone = '') {
+  const el = $('status');
+  el.textContent = text;
+  el.className = tone;
+}
+
+function clearPendingAck() {
+  if (!pendingAck) return;
+  clearTimeout(pendingAck.warnTimer);
+  clearTimeout(pendingAck.errTimer);
+  pendingAck = null;
+}
+
+function resetKpis() {
+  $('kpi-pos').textContent = '—';
+  $('kpi-vel').textContent = '—';
+  $('kpi-servo').textContent = '—';
+  state3d.targetPos = 0;
+  state3d.targetPitch = 0;
+  state3d.deviceState = '—';
+}
+
+// --- 交互式 3D 平衡滚球模型（零外部依赖，60fps 分层透视投影 + 背面剔除） ---
+const state3d = {
+  pos: 0, targetPos: 0,
+  pitch: 0, targetPitch: 0,
+  goal: 0,
+  servo: 1500,
+  deviceState: '—',
+  yaw: 0.0, camPitch: 0.28,
+  dragging: false, lastX: 0, lastY: 0
+};
+
+(function init3DInteraction() {
+  const c = $('scene3d');
+  c.addEventListener('pointerdown', (e) => {
+    state3d.dragging = true;
+    state3d.lastX = e.clientX;
+    state3d.lastY = e.clientY;
+    c.setPointerCapture(e.pointerId);
+  });
+  c.addEventListener('pointermove', (e) => {
+    if (!state3d.dragging) return;
+    state3d.yaw = Math.max(-1.2, Math.min(1.2, state3d.yaw + (e.clientX - state3d.lastX) * 0.008));
+    state3d.camPitch = Math.max(0.08, Math.min(1.1, state3d.camPitch + (e.clientY - state3d.lastY) * 0.008));
+    state3d.lastX = e.clientX;
+    state3d.lastY = e.clientY;
+  });
+  c.addEventListener('pointerup', () => { state3d.dragging = false; });
+  c.addEventListener('pointercancel', () => { state3d.dragging = false; });
+  c.addEventListener('dblclick', () => { state3d.yaw = 0.0; state3d.camPitch = 0.28; });
+})();
+
+function render3D() {
+  const canvas = $('scene3d');
+  const ctx = canvas.getContext('2d');
+  const w = canvas.clientWidth || 600, h = canvas.clientHeight || 290;
+  const dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  // 平滑插值，让 20Hz 遥测在 60fps 下丝滑滚动
+  state3d.pos += (state3d.targetPos - state3d.pos) * 0.22;
+  state3d.pitch += (state3d.targetPitch - state3d.pitch) * 0.22;
+
+  const cy = Math.cos(state3d.yaw), sy = Math.sin(state3d.yaw);
+  const cp = Math.cos(state3d.camPitch), sp = Math.sin(state3d.camPitch);
+  const camDist = 520;
+  const fov = Math.min(w, h) * 1.48;
+  const cx = w * 0.5, cyScreen = h * 0.56;
+
+  // 世界坐标 -> 相机坐标 -> 屏幕投影（X 沿轨道向右，Y 向上，Z 朝向观察者）
+  function toCam(x, y, z) {
+    const x1 = x * cy - z * sy;
+    const z1 = x * sy + z * cy;
+    const y2 = y * cp - z1 * sp;
+    const z2 = y * sp + z1 * cp;
+    return [x1, y2, z2];
+  }
+  function projectCam(c) {
+    const depth = camDist - c[2];
+    const s = fov / Math.max(80, depth);
+    return { x: cx + c[0] * s, y: cyScreen - c[1] * s, depth, s };
+  }
+  function project(x, y, z) {
+    return projectCam(toCam(x, y, z));
+  }
+
+  // 物理一致性：pitch > 0 时加速度向右 (+X)，因此轨道右端向下倾斜、左端向上抬起（球顺坡向下滚）
+  const tiltRad = -Math.max(-0.35, Math.min(0.35, (state3d.pitch * 3.0) * Math.PI / 180));
+  const ct = Math.cos(tiltRad), st = Math.sin(tiltRad);
+  const pivotY = 14;
+  const floorY = -56;
+  const baseTopY = floorY + 8;
+
+  function beamPt(bx, by, bz) {
+    return [bx * ct - by * st, pivotY + bx * st + by * ct, bz];
+  }
+  const idXform = (x, y, z) => [x, y, z];
+
+  // 绘制单个凸六面体：仅渲染朝向相机的面（精确背面剔除，无穿模/遮挡异常）
+  function drawBox(x0, x1, y0, y1, z0, z1, xform, colors) {
+    const verts = [
+      xform(x0, y0, z0), xform(x1, y0, z0), xform(x1, y1, z0), xform(x0, y1, z0), // 0..3 back (-z)
+      xform(x0, y0, z1), xform(x1, y0, z1), xform(x1, y1, z1), xform(x0, y1, z1)  // 4..7 front (+z)
+    ].map(p => toCam(p[0], p[1], p[2]));
+
+    // 6 个面统一按“从外部看逆时针”排布顶点
+    const quads = [
+      { idx: [3, 7, 6, 2], fill: colors.top },                   // +Y top
+      { idx: [0, 1, 5, 4], fill: colors.bottom || colors.side }, // -Y bottom
+      { idx: [4, 5, 6, 7], fill: colors.front },                 // +Z front
+      { idx: [1, 0, 3, 2], fill: colors.back || colors.front },  // -Z back
+      { idx: [0, 4, 7, 3], fill: colors.side },                  // -X left
+      { idx: [5, 1, 2, 6], fill: colors.side }                   // +X right
+    ];
+
+    const visible = [];
+    for (const q of quads) {
+      const a = verts[q.idx[0]], b = verts[q.idx[1]], c = verts[q.idx[2]], d = verts[q.idx[3]];
+      const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+      const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      // 相机位于 (0, 0, camDist)，面中心到相机的向量为 (-mx, -my, camDist - mz)
+      const mx = (a[0] + b[0] + c[0] + d[0]) * 0.25;
+      const my = (a[1] + b[1] + c[1] + d[1]) * 0.25;
+      const mz = (a[2] + b[2] + c[2] + d[2]) * 0.25;
+      const facing = nx * (-mx) + ny * (-my) + nz * (camDist - mz);
+      if (facing > 0) {
+        visible.push({
+          ps: [a, b, c, d].map(projectCam),
+          fill: q.fill,
+          depth: camDist - mz
+        });
+      }
+    }
+    visible.sort((a, b) => b.depth - a.depth);
+    for (const f of visible) {
+      ctx.beginPath();
+      f.ps.forEach((p, idx) => idx ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+      ctx.closePath();
+      ctx.fillStyle = f.fill;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(15,23,42,0.45)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
+  }
+
+  // Layer 1: 地面透视网格
+  ctx.strokeStyle = 'rgba(148,163,184,0.14)';
+  ctx.lineWidth = 1;
+  for (let gx = -240; gx <= 240; gx += 40) {
+    const a = project(gx, floorY, -100), b = project(gx, floorY, 100);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  for (let gz = -100; gz <= 100; gz += 40) {
+    const a = project(-240, floorY, gz), b = project(240, floorY, gz);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+
+  // Layer 2: 宽底座（同时稳固承托中心支点与右侧舵机，不再悬空）
+  drawBox(-150, 150, floorY, baseTopY, -32, 32, idXform,
+    { top: '#475569', front: '#334155', side: '#1e293b' });
+
+  // 中心支点立柱 + 舵机本体（均稳坐于底座上表面 baseTopY）
+  drawBox(-11, 11, baseTopY, pivotY - 5, -13, 13, idXform,
+    { top: '#64748b', front: '#475569', side: '#334155' });
+  drawBox(96, 128, baseTopY, baseTopY + 26, -14, 14, idXform,
+    { top: '#3b82f6', front: '#2563eb', side: '#1d4ed8' });
+
+  // 舵机连杆（连接舵机顶部与轨道梁底面）
+  const linkBase = project(112, baseTopY + 25, 0);
+  const linkTop3 = beamPt(112, -8, 0);
+  const linkTop = project(linkTop3[0], linkTop3[1], linkTop3[2]);
+  ctx.beginPath();
+  ctx.moveTo(linkBase.x, linkBase.y);
+  ctx.lineTo(linkTop.x, linkTop.y);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // 中心铰链销轴
+  const pivotP = project(0, pivotY - 5, 13);
+  ctx.beginPath();
+  ctx.arc(pivotP.x, pivotP.y, 4 * pivotP.s, 0, Math.PI * 2);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fill();
+
+  // Layer 3: 倾斜轨道梁（-205..205 mm）与左右挡板
+  drawBox(-205, 205, -8, 4, -18, 18, beamPt,
+    { top: '#94a3b8', front: '#64748b', side: '#475569' });
+  drawBox(-205, -197, 4, 22, -18, 18, beamPt,
+    { top: '#cbd5e1', front: '#94a3b8', side: '#64748b' });
+  drawBox(197, 205, 4, 22, -18, 18, beamPt,
+    { top: '#cbd5e1', front: '#94a3b8', side: '#64748b' });
+
+  // Layer 4: 轨道上表面元素（永远绘制在轨道梁上方，彻底消除遮挡穿模）
+  // 4a. 刻度线与标注
+  for (const tick of [-150, -100, -50, 0, 50, 100, 150]) {
+    const a3 = beamPt(tick, 4.3, -15), b3 = beamPt(tick, 4.3, 15);
+    const pa = project(a3[0], a3[1], a3[2]), pb = project(b3[0], b3[1], b3[2]);
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.strokeStyle = tick === 0 ? '#f8fafc' : 'rgba(248,250,252,0.45)';
+    ctx.lineWidth = tick === 0 ? 2 : 1;
+    ctx.stroke();
+    if (tick === -100 || tick === 0 || tick === 100) {
+      const lp3 = beamPt(tick, -12, 20);
+      const lp = project(lp3[0], lp3[1], lp3[2]);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '10px ui-monospace, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(tick), lp.x, lp.y + 8);
+    }
+  }
+
+  // 4b. 绿色目标位置标线
+  const goalClamped = Math.max(-190, Math.min(190, state3d.goal));
+  const ga = beamPt(goalClamped, 4.8, -17), gb = beamPt(goalClamped, 4.8, 17);
+  const pga = project(ga[0], ga[1], ga[2]), pgb = project(gb[0], gb[1], gb[2]);
+  ctx.beginPath();
+  ctx.moveTo(pga.x, pga.y);
+  ctx.lineTo(pgb.x, pgb.y);
+  ctx.strokeStyle = '#10b981';
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // 4c. 3D 滚球（半径 14mm，底面正好切于轨道上表面 y = 4，球心 y = 4 + 14 = 18）
+  const ballX = Math.max(-183, Math.min(183, state3d.pos));
+  const ballR = 14;
+  const shadow3 = beamPt(ballX, 4.4, 0);
+  const shadowP = project(shadow3[0], shadow3[1], shadow3[2]);
+  const ball3 = beamPt(ballX, 4 + ballR, 0);
+  const bp = project(ball3[0], ball3[1], ball3[2]);
+  const rPx = ballR * bp.s;
+
+  // 轨道接触阴影
+  ctx.save();
+  ctx.fillStyle = 'rgba(2,6,23,0.48)';
+  ctx.beginPath();
+  ctx.ellipse(shadowP.x, shadowP.y, rPx * 0.9, rPx * 0.36, -tiltRad, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 3D 球体着色
+  const grad = ctx.createRadialGradient(
+    bp.x - rPx * 0.35, bp.y - rPx * 0.35, rPx * 0.1,
+    bp.x, bp.y, rPx
+  );
+  if (state3d.deviceState === 'FAULT') {
+    grad.addColorStop(0, '#fecaca');
+    grad.addColorStop(0.45, '#ef4444');
+    grad.addColorStop(1, '#7f1d1d');
+  } else {
+    grad.addColorStop(0, '#fde68a');
+    grad.addColorStop(0.45, '#f59e0b');
+    grad.addColorStop(1, '#78350f');
+  }
+  ctx.beginPath();
+  ctx.arc(bp.x, bp.y, rPx, 0, Math.PI * 2);
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // 更新 3D HUD 数值
+  $('hud-pos').textContent = `位置: ${state3d.pos.toFixed(1)} mm`;
+  $('hud-target').textContent = `目标: ${state3d.goal} mm`;
+  $('hud-pitch').textContent = `倾角: ${state3d.pitch.toFixed(1)}°`;
+  $('hud-state').textContent = `状态: ${state3d.deviceState}`;
+
+  requestAnimationFrame(render3D);
+}
+requestAnimationFrame(render3D);
 
 for (const key of ['kp', 'ki', 'kd', 'target', 'rateHz']) {
   $(key).addEventListener('input', () => { $(key + '-v').textContent = $(key).value; });
@@ -123,18 +434,67 @@ function drawChart() {
 window.addEventListener('resize', drawChart);
 
 function renderDevices(devices) {
+  deviceMap.clear();
+  for (const d of devices) deviceMap.set(d.deviceId, { ...d });
+  renderDeviceTable();
+}
+
+function renderDeviceTable() {
+  const devices = Array.from(deviceMap.values()).sort((a, b) => a.deviceId.localeCompare(b.deviceId));
+  $('kpi-online').textContent = devices.filter(d => d.online).length;
+
   const tbody = $('devices');
-  tbody.innerHTML = devices.length ? devices.map(d => `
-    <tr><td>${d.deviceId}</td>
-        <td class="${d.online ? 'online' : 'offline'}">${d.online ? '在线' : '离线'}</td>
-        <td>${d.lastSeq ?? '—'}</td><td>${d.rxCount}</td><td>${d.seqAnomaly}</td></tr>`).join('')
-    : '<tr><td colspan="5">等待数据…</td></tr>';
+  tbody.innerHTML = '';
+  if (!devices.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 5;
+    td.textContent = '等待数据…';
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    points = [];
+    resetKpis();
+    drawChart();
+  } else {
+    for (const d of devices) {
+      const tr = document.createElement('tr');
+      const cells = [
+        { text: d.deviceId },
+        { text: d.online ? '在线' : '离线', cls: d.online ? 'online' : 'offline' },
+        { text: d.lastSeq ?? '—' },
+        { text: String(d.rxCount ?? 0) },
+        { text: String(d.seqAnomaly ?? 0) }
+      ];
+      for (const c of cells) {
+        const td = document.createElement('td');
+        td.textContent = c.text;
+        if (c.cls) td.className = c.cls;
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
   const select = $('device-select');
-  const prev = select.value || selectedDevice;
-  select.innerHTML = devices.map(d => `<option value="${d.deviceId}">${d.deviceId}</option>`).join('');
-  if (prev && devices.some(d => d.deviceId === prev)) {
+  const prev = selectedDevice || select.value;
+  select.innerHTML = '';
+  if (!devices.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '—';
+    select.appendChild(opt);
+    selectedDevice = '';
+    return;
+  }
+  for (const d of devices) {
+    const opt = document.createElement('option');
+    opt.value = d.deviceId;
+    opt.textContent = d.deviceId;
+    select.appendChild(opt);
+  }
+  if (prev && deviceMap.has(prev)) {
     select.value = prev;
-  } else if (devices.length) {
+  } else {
     // 首次加载默认选最近活跃的设备，而不是列表第一个（离线老设备往往没有看点）
     const freshest = devices.slice().sort((a, b) => (b.lastRecv || 0) - (a.lastRecv || 0))[0];
     select.value = freshest.deviceId;
@@ -152,12 +512,15 @@ function appendEvent(level, code, msg) {
 
 // 从 REST API 回填历史：WebSocket 只推连接之后的新数据，页面刷新前的点要靠这里补回来
 async function loadHistory(deviceId) {
+  resetKpis();
   if (!deviceId) return;
   try {
-    const [telRes, evRes] = await Promise.all([
+    const [telRes, evRes, paramRes] = await Promise.all([
       fetch(`/api/devices/${encodeURIComponent(deviceId)}/telemetry?limit=120`),
-      fetch(`/api/devices/${encodeURIComponent(deviceId)}/events?limit=50`)
+      fetch(`/api/devices/${encodeURIComponent(deviceId)}/events?limit=50`),
+      fetch(`/api/devices/${encodeURIComponent(deviceId)}/params`)
     ]);
+    if (deviceId !== selectedDevice) return;
     const rows = await telRes.json();
     // API 按 id DESC 返回（最新在前），曲线要按时间正序，所以反转
     points = rows.slice().reverse().map(r => r.ballPos).filter(v => v != null);
@@ -167,6 +530,20 @@ async function loadHistory(deviceId) {
       $('kpi-pos').textContent = last.ballPos != null ? last.ballPos.toFixed(1) : '—';
       $('kpi-vel').textContent = last.ballVel != null ? last.ballVel.toFixed(1) : '—';
       $('kpi-servo').textContent = last.servo ?? '—';
+      if (last.ballPos != null) state3d.targetPos = last.ballPos;
+      if (last.pitch != null) state3d.targetPitch = last.pitch;
+      if (last.servo != null) state3d.servo = last.servo;
+      state3d.deviceState = last.state || '—';
+    }
+    const latestParam = await paramRes.json();
+    if (latestParam?.params) {
+      for (const key of ['kp', 'ki', 'kd', 'target', 'rateHz']) {
+        if (latestParam.params[key] != null) {
+          $(key).value = latestParam.params[key];
+          $(key + '-v').textContent = latestParam.params[key];
+        }
+      }
+      if (latestParam.params.target != null) state3d.goal = Number(latestParam.params.target);
     }
     const events = await evRes.json();
     const el = $('events');
@@ -188,24 +565,68 @@ function handleMessage(msg) {
   if (m.type === 'snapshot') {
     renderDevices(m.devices || []);
     $('kpi-invalid').textContent = m.counters?.invalid ?? 0;
-    $('status').textContent = 'WebSocket 已连接';
-    loadHistory($('device-select').value);
+    setStatus('WebSocket 已连接');
+    loadHistory(selectedDevice);
+  } else if (m.type === 'devices') {
+    renderDevices(m.devices || []);
+  } else if (m.type === 'counters') {
+    $('kpi-invalid').textContent = m.counters?.invalid ?? 0;
   } else if (m.type === 'telemetry') {
+    const d = m.data;
+    if (m.deviceId) {
+      const existing = deviceMap.get(m.deviceId) || {
+        deviceId: m.deviceId, online: 1, lastSeq: null, rxCount: 0, seqAnomaly: 0, lastRecv: 0
+      };
+      existing.online = 1;
+      existing.lastSeq = d.seq;
+      existing.rxCount = (existing.rxCount || 0) + 1;
+      existing.lastRecv = Date.now();
+      deviceMap.set(m.deviceId, existing);
+      renderDeviceTable();
+    }
     // 只画当前选中设备，避免多设备同时上报时曲线串线
     if (m.deviceId && selectedDevice && m.deviceId !== selectedDevice) return;
-    const d = m.data;
     $('kpi-pos').textContent = d.ball.pos.toFixed(1);
     $('kpi-vel').textContent = d.ball.vel.toFixed(1);
     $('kpi-servo').textContent = d.ctrl.servo;
+    state3d.targetPos = d.ball.pos;
+    state3d.targetPitch = d.imu?.pitch ?? (d.ctrl.servo - 1500) * 0.02;
+    state3d.servo = d.ctrl.servo;
+    state3d.deviceState = d.state || 'RUN';
     points.push(d.ball.pos);
     if (points.length > 120) points.shift();
     drawChart();
   } else if (m.type === 'status') {
-    $('status').textContent = `WebSocket 已连接 · ${m.data.online ? '设备在线' : '设备离线'}`;
+    if (Array.isArray(m.devices)) {
+      renderDevices(m.devices);
+    } else if (m.deviceId) {
+      const existing = deviceMap.get(m.deviceId) || {
+        deviceId: m.deviceId, online: 0, lastSeq: null, rxCount: 0, seqAnomaly: 0, lastRecv: 0
+      };
+      existing.online = m.data.online ? 1 : 0;
+      existing.lastRecv = Date.now();
+      deviceMap.set(m.deviceId, existing);
+      renderDeviceTable();
+    }
+    if (!m.deviceId || m.deviceId === selectedDevice) {
+      const reason = m.data.reason ? ` (${m.data.reason})` : '';
+      setStatus(`WebSocket 已连接 · ${m.data.online ? '设备在线' : '设备离线'}${reason}`);
+    }
   } else if (m.type === 'params/ack') {
-    $('status').textContent = `参数${m.data.accepted ? '已生效' : '被拒绝'} · ${m.data.requestId}`;
+    if (pendingAck && m.data.requestId === pendingAck.requestId) {
+      clearPendingAck();
+    }
+    if (m.deviceId && selectedDevice && m.deviceId !== selectedDevice) return;
+    if (m.data.accepted && m.data.applied?.target != null) {
+      state3d.goal = Number(m.data.applied.target);
+    }
+    setStatus(
+      `参数${m.data.accepted ? '已生效' : '被拒绝'} · ${m.data.requestId}`,
+      m.data.accepted ? 'ok' : 'err'
+    );
     appendEvent(m.data.accepted ? 'INFO' : 'ERROR', 'PARAM_ACK', m.data.reason || '');
   } else if (m.type === 'event') {
+    if (m.deviceId && selectedDevice && m.deviceId !== selectedDevice) return;
     appendEvent(m.data.level, m.data.code, m.data.msg);
   }
 }
@@ -215,33 +636,53 @@ function connect() {
   const ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onmessage = handleMessage;
   ws.onclose = () => {
-    $('status').textContent = '连接断开，2 秒后重连';
+    setStatus('连接断开，2 秒后重连', 'warn');
     setTimeout(connect, 2000);
   };
 }
 connect();
 
 $('device-select').addEventListener('change', () => {
+  selectedDevice = $('device-select').value;
+  clearPendingAck();
   points = [];
   drawChart();
-  loadHistory($('device-select').value);
+  loadHistory(selectedDevice);
 });
 
 $('send').addEventListener('click', async () => {
   const id = $('device-select').value;
-  if (!id) { $('status').textContent = '请先选择设备'; return; }
+  if (!id) { setStatus('请先选择设备', 'warn'); return; }
   const params = {};
   for (const key of ['kp', 'ki', 'kd', 'target', 'rateHz']) params[key] = Number($(key).value);
-  $('status').textContent = '下发中…';
+  clearPendingAck();
+  setStatus('下发中…');
   try {
     const res = await fetch(`/api/devices/${encodeURIComponent(id)}/params`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ params })
     });
     const body = await res.json();
-    $('status').textContent = res.ok ? `已下发 ${body.requestId}，等待设备确认` : `失败：${body.error}`;
+    if (!res.ok) {
+      setStatus(`失败：${body.error}`, 'err');
+      return;
+    }
+    const reqId = body.requestId;
+    setStatus(`已下发 ${reqId}，等待设备确认`);
+    pendingAck = {
+      requestId: reqId,
+      warnTimer: setTimeout(() => {
+        if (pendingAck?.requestId === reqId) setStatus(`等待设备确认超时 (>3s) · ${reqId}`, 'warn');
+      }, 3000),
+      errTimer: setTimeout(() => {
+        if (pendingAck?.requestId === reqId) {
+          setStatus(`参数下发无响应 (>5s) · ${reqId}`, 'err');
+          pendingAck = null;
+        }
+      }, 5000)
+    };
   } catch (e) {
-    $('status').textContent = `网络错误：${e.message}`;
+    setStatus(`网络错误：${e.message}`, 'err');
   }
 });
 </script>

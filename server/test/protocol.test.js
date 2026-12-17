@@ -45,15 +45,25 @@ test('validateParams enforces range, step and unknown keys', () => {
   assert.equal(validateParams({ kp: 1 }).ok, false);
 });
 
-test('validateAck requires reason when rejected', () => {
+test('validateAck requires reason when rejected and bounds lengths', () => {
   assert.equal(validateAck({ v: 1, requestId: 'r-1', accepted: true }).ok, true);
   assert.equal(validateAck({ v: 1, requestId: 'r-1', accepted: false }).ok, false);
   assert.equal(validateAck({ v: 1, requestId: 'r-1', accepted: false, reason: 'kp' }).ok, true);
+  assert.equal(validateAck({ v: 1, requestId: 'a'.repeat(65), accepted: true }).ok, false);
+  assert.equal(validateAck({ v: 1, requestId: 'r-1', accepted: false, reason: 'x'.repeat(257) }).ok, false);
 });
 
-test('validateStatus and validateEvent', () => {
-  assert.equal(validateStatus({ v: 1, online: true }).ok, true);
-  assert.equal(validateStatus({ v: 1, online: 'yes' }).ok, false);
-  assert.equal(validateEvent({ v: 1, level: 'WARN', code: 'X' }).ok, true);
-  assert.equal(validateEvent({ v: 1, level: 'TRACE', code: 'X' }).ok, false);
+test('validateStatus and validateEvent enforce field bounds and ts window', () => {
+  const now = 1_765_022_400_000;
+  assert.equal(validateStatus({ v: 1, online: true, ts: now }, now).ok, true);
+  assert.equal(validateStatus({ v: 1, online: 'yes' }, now).ok, false);
+  assert.equal(validateStatus({ v: 1, online: true, ts: now + 600_000 }, now).ok, false);
+  assert.equal(validateEvent({ v: 1, level: 'WARN', code: 'X', msg: 'ok' }, now).ok, true);
+  assert.equal(validateEvent({ v: 1, level: 'TRACE', code: 'X' }, now).ok, false);
+  assert.equal(validateEvent({ v: 1, level: 'WARN', code: 'C'.repeat(65) }, now).ok, false);
+  assert.equal(validateEvent({ v: 1, level: 'WARN', code: 'X', msg: 123 }, now).ok, false);
+  assert.equal(validateEvent({ v: 1, level: 'WARN', code: 'X', msg: 'm'.repeat(513) }, now).ok, false);
+  const futureTel = goodTelemetry();
+  futureTel.ts = now + 600_000;
+  assert.equal(validateTelemetry(futureTel, now).ok, false);
 });

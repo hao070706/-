@@ -11,8 +11,8 @@ import argparse
 import json
 import math
 import random
+import threading
 import time
-import uuid
 
 import paho.mqtt.client as mqtt
 
@@ -30,13 +30,13 @@ class BallPlant:
         self.t = 0.0
 
     def step(self, kp, ki, kd, target, dt):
-        # 简单 PD 控制：球位置偏差驱动舵机，舵机反向影响球加速度
+        # 简单 PID 负反馈：球位置低于目标时舵机正向偏转，推动球向目标加速
         error = target - self.pos
         self.integral = getattr(self, "integral", 0.0) + error * dt
         self.integral = max(-10, min(10, self.integral))
         servo_cmd = 1500 + kp * error + ki * self.integral - kd * self.vel * 0.02
         self.servo = int(max(500, min(2500, servo_cmd)))
-        accel = -(self.servo - 1500) * 0.004 - self.vel * 0.6 + random.gauss(0, 0.35)
+        accel = (self.servo - 1500) * 0.004 - self.vel * 0.6 + random.gauss(0, 0.35)
         self.vel += accel * dt
         self.pos += self.vel * dt
         self.pos = max(-190, min(190, self.pos))
@@ -58,6 +58,7 @@ def main():
 
     device = args.device
     params = dict(DEFAULT_PARAMS)
+    params_lock = threading.Lock()
     seq = 0
     started = time.time()
     plant = BallPlant()
@@ -95,13 +96,18 @@ def main():
                 "kp": (0, 20), "ki": (0, 5), "kd": (0, 5),
                 "target": (-100, 100), "rateHz": (1, 50)
             }
-            accepted = all(
-                k in incoming and isinstance(incoming[k], (int, float))
+            accepted = isinstance(incoming, dict) and all(
+                k in incoming
+                and not isinstance(incoming[k], bool)
+                and isinstance(incoming[k], (int, float))
+                and math.isfinite(incoming[k])
                 and limits[k][0] <= incoming[k] <= limits[k][1]
                 for k in limits
             )
-            if accepted:
-                params.update(incoming)
+            with params_lock:
+                if accepted:
+                    params.update({k: incoming[k] for k in limits})
+                applied = dict(params) if accepted else {}
             c.publish(
                 f"{PREFIX}/{device}/params/ack",
                 json.dumps({
@@ -109,12 +115,12 @@ def main():
                     "ts": int(time.time() * 1000),
                     "requestId": body.get("requestId", ""),
                     "accepted": accepted,
-                    "applied": params if accepted else {},
+                    "applied": applied,
                     "reason": "" if accepted else "missing or invalid params"
                 }),
                 qos=1
             )
-            print(f"[sim] params -> {params}, accepted={accepted}")
+            print(f"[sim] params -> {applied or params}, accepted={accepted}")
         except Exception as exc:
             print(f"[sim] bad params frame: {exc}")
 
@@ -127,9 +133,11 @@ def main():
         while True:
             if args.seconds and time.time() - started > args.seconds:
                 break
-            dt = 1.0 / params["rateHz"]
+            with params_lock:
+                cur = dict(params)
+            dt = 1.0 / cur["rateHz"]
             pos, vel = plant.step(
-                params["kp"], params["ki"], params["kd"], params["target"], dt
+                cur["kp"], cur["ki"], cur["kd"], cur["target"], dt
             )
             seq += 1
 
@@ -163,7 +171,7 @@ def main():
                     "ax": round(random.gauss(0, 0.05), 3),
                     "ay": round(random.gauss(0, 0.05), 3),
                     "az": round(9.81 + random.gauss(0, 0.02), 3),
-                    "pitch": round(plant.servo * 0.001, 3),
+                    "pitch": round((plant.servo - 1500) * 0.02, 3),
                     "roll": round(random.gauss(0, 0.2), 3)
                 },
                 "ball": {"pos": round(report_pos, 2), "vel": round(vel, 2)},

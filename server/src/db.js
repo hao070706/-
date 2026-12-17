@@ -3,8 +3,13 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export function openDatabase(file) {
-  mkdirSync(dirname(file), { recursive: true });
+  if (file !== ':memory:') {
+    mkdirSync(dirname(file), { recursive: true });
+  }
   const db = new DatabaseSync(file);
+  if (file !== ':memory:') {
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+  }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS telemetry (
@@ -77,34 +82,41 @@ export function upsertDevice(db, deviceId) {
 }
 
 export function insertTelemetry(db, deviceId, payload, recvAt) {
-  upsertDevice(db, deviceId);
-  db.prepare(`
-    INSERT INTO telemetry
-      (device_id, ts, seq, recv_at, state, pitch, roll, ball_pos, ball_vel, servo, batt, payload)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    deviceId,
-    payload.ts,
-    payload.seq,
-    recvAt,
-    payload.state,
-    payload.imu?.pitch ?? null,
-    payload.imu?.roll ?? null,
-    payload.ball?.pos ?? null,
-    payload.ball?.vel ?? null,
-    payload.ctrl?.servo ?? null,
-    payload.batt ?? null,
-    JSON.stringify(payload)
-  );
-  db.prepare(`
-    UPDATE device_state
-       SET online = 1,
-           last_ts = ?,
-           last_seq = ?,
-           last_recv = ?,
-           rx_count = rx_count + 1
-     WHERE device_id = ?
-  `).run(payload.ts, payload.seq, recvAt, deviceId);
+  db.exec('BEGIN');
+  try {
+    upsertDevice(db, deviceId);
+    db.prepare(`
+      INSERT INTO telemetry
+        (device_id, ts, seq, recv_at, state, pitch, roll, ball_pos, ball_vel, servo, batt, payload)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      deviceId,
+      payload.ts,
+      payload.seq,
+      recvAt,
+      payload.state,
+      payload.imu?.pitch ?? null,
+      payload.imu?.roll ?? null,
+      payload.ball?.pos ?? null,
+      payload.ball?.vel ?? null,
+      payload.ctrl?.servo ?? null,
+      payload.batt ?? null,
+      JSON.stringify(payload)
+    );
+    db.prepare(`
+      UPDATE device_state
+         SET online = 1,
+             last_ts = ?,
+             last_seq = ?,
+             last_recv = ?,
+             rx_count = rx_count + 1
+       WHERE device_id = ?
+    `).run(payload.ts, payload.seq, recvAt, deviceId);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 export function setDeviceOnline(db, deviceId, online, recvAt) {
@@ -187,6 +199,23 @@ export function listEvents(db, deviceId, limit = 50) {
   `).all(deviceId, Math.min(Math.max(limit, 1), 500));
 }
 
+export function markTimedOutDevices(db, now, timeoutMs = 15000) {
+  const cutoff = now - timeoutMs;
+  const stale = db.prepare(`
+    SELECT device_id AS deviceId
+      FROM device_state
+     WHERE online = 1 AND (last_recv IS NULL OR last_recv < ?)
+  `).all(cutoff);
+  if (stale.length) {
+    db.prepare(`
+      UPDATE device_state
+         SET online = 0
+       WHERE online = 1 AND (last_recv IS NULL OR last_recv < ?)
+    `).run(cutoff);
+  }
+  return stale.map((r) => r.deviceId);
+}
+
 export function getCounters(db) {
   return Object.fromEntries(db.prepare('SELECT name, value FROM counters').all().map((r) => [r.name, r.value]));
 }
@@ -195,6 +224,22 @@ export function pruneTelemetry(db, keep = 20000) {
   const total = db.prepare('SELECT COUNT(*) AS n FROM telemetry').get().n;
   if (total > keep) {
     db.prepare('DELETE FROM telemetry WHERE id IN (SELECT id FROM telemetry ORDER BY id DESC LIMIT -1 OFFSET ?)')
+      .run(keep);
+  }
+}
+
+export function pruneEvents(db, keep = 5000) {
+  const total = db.prepare('SELECT COUNT(*) AS n FROM events').get().n;
+  if (total > keep) {
+    db.prepare('DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id DESC LIMIT -1 OFFSET ?)')
+      .run(keep);
+  }
+}
+
+export function pruneParamSets(db, keep = 200) {
+  const total = db.prepare('SELECT COUNT(*) AS n FROM param_sets').get().n;
+  if (total > keep) {
+    db.prepare('DELETE FROM param_sets WHERE id IN (SELECT id FROM param_sets ORDER BY id DESC LIMIT -1 OFFSET ?)')
       .run(keep);
   }
 }

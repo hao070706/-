@@ -35,12 +35,14 @@ function inRange(value, min, max) {
   return isFiniteNumber(value) && value >= min && value <= max;
 }
 
-export function validateTelemetry(payload) {
+export function validateTelemetry(payload, now = Date.now()) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { ok: false, error: 'payload must be an object' };
   }
   if (payload.v !== 1) return { ok: false, error: 'unsupported v' };
-  if (!isFiniteNumber(payload.ts) || payload.ts <= 0) return { ok: false, error: 'invalid ts' };
+  if (!isFiniteNumber(payload.ts) || payload.ts <= 0 || payload.ts > now + 300_000) {
+    return { ok: false, error: 'invalid ts' };
+  }
   if (!Number.isInteger(payload.seq) || payload.seq < 0) return { ok: false, error: 'invalid seq' };
   if (!DEVICE_ID_RE.test(payload.deviceId || '')) return { ok: false, error: 'invalid deviceId' };
   if (!['INIT', 'RUN', 'FAULT', 'IDLE'].includes(payload.state)) return { ok: false, error: 'invalid state' };
@@ -83,28 +85,53 @@ export function validateParams(params) {
   return { ok: true };
 }
 
-export function validateAck(payload) {
-  if (!payload || typeof payload !== 'object') return { ok: false, error: 'ack must be an object' };
+export function validateAck(payload, now = Date.now()) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, error: 'ack must be an object' };
+  }
   if (payload.v !== 1) return { ok: false, error: 'unsupported v' };
-  if (typeof payload.requestId !== 'string' || !payload.requestId) return { ok: false, error: 'invalid requestId' };
+  if (payload.ts !== undefined && (!isFiniteNumber(payload.ts) || payload.ts <= 0 || payload.ts > now + 300_000)) {
+    return { ok: false, error: 'invalid ts' };
+  }
+  if (typeof payload.requestId !== 'string' || payload.requestId.length < 1 || payload.requestId.length > 64) {
+    return { ok: false, error: 'invalid requestId' };
+  }
   if (typeof payload.accepted !== 'boolean') return { ok: false, error: 'invalid accepted' };
-  if (!payload.accepted && typeof payload.reason !== 'string') {
+  if (!payload.accepted && (typeof payload.reason !== 'string' || payload.reason.length < 1 || payload.reason.length > 256)) {
     return { ok: false, error: 'missing reason when rejected' };
+  }
+  if (payload.reason !== undefined && (typeof payload.reason !== 'string' || payload.reason.length > 256)) {
+    return { ok: false, error: 'invalid reason' };
   }
   return { ok: true };
 }
 
-export function validateStatus(payload) {
-  if (!payload || typeof payload !== 'object') return { ok: false, error: 'status must be an object' };
+export function validateStatus(payload, now = Date.now()) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, error: 'status must be an object' };
+  }
   if (payload.v !== 1) return { ok: false, error: 'unsupported v' };
+  if (payload.ts !== undefined && (!isFiniteNumber(payload.ts) || payload.ts <= 0 || payload.ts > now + 300_000)) {
+    return { ok: false, error: 'invalid ts' };
+  }
   if (typeof payload.online !== 'boolean') return { ok: false, error: 'invalid online' };
   return { ok: true };
 }
 
-export function validateEvent(payload) {
-  if (!payload || typeof payload !== 'object') return { ok: false, error: 'event must be an object' };
+export function validateEvent(payload, now = Date.now()) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, error: 'event must be an object' };
+  }
   if (payload.v !== 1) return { ok: false, error: 'unsupported v' };
+  if (payload.ts !== undefined && (!isFiniteNumber(payload.ts) || payload.ts <= 0 || payload.ts > now + 300_000)) {
+    return { ok: false, error: 'invalid ts' };
+  }
   if (!['INFO', 'WARN', 'ERROR'].includes(payload.level)) return { ok: false, error: 'invalid level' };
-  if (typeof payload.code !== 'string' || !payload.code) return { ok: false, error: 'invalid code' };
+  if (typeof payload.code !== 'string' || payload.code.length < 1 || payload.code.length > 64) {
+    return { ok: false, error: 'invalid code' };
+  }
+  if (payload.msg !== undefined && payload.msg !== null && (typeof payload.msg !== 'string' || payload.msg.length > 512)) {
+    return { ok: false, error: 'invalid msg' };
+  }
   return { ok: true };
 }

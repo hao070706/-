@@ -23,11 +23,13 @@
 
 ## 2. 前置准备：装 Python 依赖
 
-直接 `pip install paho-mqtt` 会报 502（代理问题），换国内镜像：
+直接 `pip install paho-mqtt` 会报 502（代理问题），换国内镜像。
+
+**重要**：本机 paho-mqtt 装在 `py` 启动器对应的 Python 上（`py` 解释器实测 2.2.0 可用；`python`/`python3` 都没有装），以下命令统一用 `py -m pip` / `py` 执行：
 
 ```powershell
-python -m pip install paho-mqtt -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com
-python -c "import paho.mqtt; print('ok')"
+py -m pip install paho-mqtt -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com
+py -c "import paho.mqtt; print('ok')"
 ```
 
 若阿里源不通，换清华源：`https://pypi.tuna.tsinghua.edu.cn/simple`。
@@ -169,7 +171,7 @@ npm.cmd start
 
 # 终端 B：模拟器（先跑 60 秒看看）
 cd simulator
-python simulate.py --device SIM-001 --seconds 60
+py simulate.py --device SIM-001 --seconds 60
 
 # 浏览器：打开 http://localhost:3000
 ```

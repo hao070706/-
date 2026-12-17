@@ -21,9 +21,11 @@
 
 ### 1. 装 paho-mqtt（本机 pip 走代理会 502，需你开本地代理）
 
+> **注意**：本机 paho-mqtt 装在 `py` 启动器对应的 Python 上（`py` 实测 2.2.0，`python`/`python3` 都没装），以下统一用 `py` 执行。
+
 ```powershell
-python -m pip install paho-mqtt -i https://pypi.org/simple
-python -c "import paho.mqtt; print('paho ok')"
+py -m pip install paho-mqtt -i https://pypi.org/simple
+py -c "import paho.mqtt; print('paho ok')"
 ```
 
 若报代理错误，先打开你的本地代理软件（之前 7897 端口可用），再执行：
@@ -31,13 +33,13 @@ python -c "import paho.mqtt; print('paho ok')"
 ```powershell
 $env:HTTP_PROXY = "http://127.0.0.1:7897"
 $env:HTTPS_PROXY = "http://127.0.0.1:7897"
-python -m pip install paho-mqtt -i https://pypi.org/simple
+py -m pip install paho-mqtt -i https://pypi.org/simple
 ```
 
 或用国内镜像（代理开着时）：
 
 ```powershell
-python -m pip install paho-mqtt -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com
+py -m pip install paho-mqtt -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com
 ```
 
 ### 2. 环境注意（Windows PowerShell 5.1）
@@ -73,7 +75,7 @@ npm.cmd start
 
 ```powershell
 cd C:\Users\a1829\WorkBuddy\2026-12-06-14-52-12\device-cloud-lab\simulator
-python simulate.py --device SIM-001
+py simulate.py --device SIM-001
 ```
 
 预期输出：`[sim] connected: ...`，随后持续上报。

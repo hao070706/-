@@ -8,5 +8,6 @@ __pycache__/
 .DS_Store
 .playwright-cli/
 *.yml
+!.github/workflows/*.yml
 dashboard-*.png
 verify_fault.mjs
