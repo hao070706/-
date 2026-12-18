@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--device", default="SIM-001")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=1883)
+    parser.add_argument("--token", default="", help="可选 MQTT 鉴权令牌（匹配服务端 MQTT_TOKEN）")
     parser.add_argument("--seconds", type=float, default=0, help="0 means forever")
     parser.add_argument("--fault-at", type=int, default=0,
                         help="第 N 帧触发故障，0 表示不注入")
@@ -65,6 +66,8 @@ def main():
     fault_active = False
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"{device}-sim")
+    if args.token:
+        client.username_pw_set(device, args.token)
     will_payload = json.dumps({"v": 1, "online": False, "ts": int(time.time() * 1000), "reason": "lwt"})
     client.will_set(f"{PREFIX}/{device}/status", will_payload, qos=1, retain=True)
 

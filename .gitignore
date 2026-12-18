@@ -9,5 +9,6 @@ __pycache__/
 .playwright-cli/
 *.yml
 !.github/workflows/*.yml
+!docker-compose.yml
 dashboard-*.png
 verify_fault.mjs

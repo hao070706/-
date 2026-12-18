@@ -1,0 +1,26 @@
+services:
+  server:
+    build: .
+    ports:
+      - "3000:3000"
+      - "1883:1883"
+    environment:
+      - PORT=3000
+      - MQTT_PORT=1883
+      - OFFLINE_TIMEOUT_MS=15000
+      # 生产环境建议取消注释以下两项开启鉴权
+      # - API_KEY=change-me
+      # - MQTT_TOKEN=change-me
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+
+  simulator:
+    image: python:3.12-slim
+    depends_on:
+      - server
+    working_dir: /sim
+    volumes:
+      - ./simulator:/sim:ro
+    command: sh -c "pip install --no-cache-dir -r requirements.txt && python simulate.py --device SIM-001 --host server --port 1883"
+    restart: unless-stopped

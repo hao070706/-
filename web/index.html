@@ -42,6 +42,14 @@
   button { background:var(--blue); color:#fff; border:0; border-radius:6px;
            padding:9px 14px; cursor:pointer; font-size:13px; width:100%; }
   button:disabled { background:#9ca3af; }
+  .btn-row { display:flex; gap:8px; margin-top:8px; }
+  .btn-sec { background:#f1f5f9; color:var(--text); border:1px solid var(--line); }
+  .btn-sec:hover { background:#e2e8f0; }
+  .presets { display:flex; gap:6px; margin:0 0 10px; }
+  .presets button { padding:5px 8px; font-size:12px; width:auto; flex:1; }
+  .auth-box { display:none; margin:8px 0; }
+  .auth-box.show { display:block; }
+  .auth-box input { width:100%; padding:6px 8px; border:1px solid var(--line); border-radius:6px; font-size:12px; }
   #status { font-size:12px; color:var(--muted); min-height:20px; margin-top:8px; }
   #status.warn { color:var(--amber); }
   #status.err { color:var(--red); }
@@ -66,6 +74,7 @@
         <div class="kpi"><div class="label">球速度 (mm/s)</div><div class="value" id="kpi-vel">—</div></div>
         <div class="kpi"><div class="label">舵机 (μs)</div><div class="value" id="kpi-servo">—</div></div>
         <div class="kpi"><div class="label">异常帧</div><div class="value" id="kpi-invalid">0</div></div>
+        <div class="kpi"><div class="label">限频丢包</div><div class="value" id="kpi-dropped">0</div></div>
       </div>
     </div>
     <div class="card">
@@ -94,6 +103,11 @@
   <aside>
     <div class="card">
       <h2>在线调参</h2>
+      <div class="presets">
+        <button type="button" class="btn-sec" data-preset="conservative">保守</button>
+        <button type="button" class="btn-sec" data-preset="standard">标准</button>
+        <button type="button" class="btn-sec" data-preset="aggressive">激进</button>
+      </div>
       <div class="param"><label>kp</label><input type="range" id="kp" min="0" max="20" step="0.1" value="2.5"><output id="kp-v">2.5</output></div>
       <div class="param"><label>ki</label><input type="range" id="ki" min="0" max="5" step="0.01" value="0.12"><output id="ki-v">0.12</output></div>
       <div class="param"><label>kd</label><input type="range" id="kd" min="0" max="5" step="0.01" value="0.4"><output id="kd-v">0.40</output></div>
@@ -102,7 +116,13 @@
       <p style="font-size:12px;color:var(--muted);margin:12px 0 8px">
         选择设备：<select id="device-select" style="width:100%;padding:6px"><option value="">—</option></select>
       </p>
+      <div class="auth-box" id="auth-box">
+        <input type="password" id="api-key" placeholder="输入 X-Api-Key（服务端已启用鉴权）">
+      </div>
       <button id="send">下发参数</button>
+      <div class="btn-row">
+        <button type="button" id="rollback" class="btn-sec">回滚上一组参数</button>
+      </div>
       <div id="status">未连接</div>
     </div>
     <div class="card">
@@ -565,12 +585,15 @@ function handleMessage(msg) {
   if (m.type === 'snapshot') {
     renderDevices(m.devices || []);
     $('kpi-invalid').textContent = m.counters?.invalid ?? 0;
+    $('kpi-dropped').textContent = m.counters?.rate_dropped ?? 0;
+    if (m.authRequired) $('auth-box').classList.add('show');
     setStatus('WebSocket 已连接');
     loadHistory(selectedDevice);
   } else if (m.type === 'devices') {
     renderDevices(m.devices || []);
   } else if (m.type === 'counters') {
     $('kpi-invalid').textContent = m.counters?.invalid ?? 0;
+    $('kpi-dropped').textContent = m.counters?.rate_dropped ?? 0;
   } else if (m.type === 'telemetry') {
     const d = m.data;
     if (m.deviceId) {
@@ -650,6 +673,57 @@ $('device-select').addEventListener('change', () => {
   loadHistory(selectedDevice);
 });
 
+const PRESETS = {
+  conservative: { kp: 1.5, ki: 0.05, kd: 0.6, rateHz: 20 },
+  standard:     { kp: 2.5, ki: 0.12, kd: 0.4, rateHz: 20 },
+  aggressive:   { kp: 6.0, ki: 0.25, kd: 0.25, rateHz: 30 }
+};
+
+function applyParamsToSliders(p) {
+  for (const key of ['kp', 'ki', 'kd', 'target', 'rateHz']) {
+    if (p[key] != null) {
+      $(key).value = p[key];
+      $(key + '-v').textContent = p[key];
+    }
+  }
+}
+
+for (const btn of document.querySelectorAll('[data-preset]')) {
+  btn.addEventListener('click', () => {
+    const preset = PRESETS[btn.dataset.preset];
+    if (preset) applyParamsToSliders(preset);
+  });
+}
+
+const savedApiKey = sessionStorage.getItem('dclab_api_key');
+if (savedApiKey) $('api-key').value = savedApiKey;
+$('api-key').addEventListener('input', () => {
+  sessionStorage.setItem('dclab_api_key', $('api-key').value.trim());
+});
+
+function buildWriteHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  const key = $('api-key').value.trim();
+  if (key) headers['X-Api-Key'] = key;
+  return headers;
+}
+
+function startAckWatch(reqId) {
+  setStatus(`已下发 ${reqId}，等待设备确认`);
+  pendingAck = {
+    requestId: reqId,
+    warnTimer: setTimeout(() => {
+      if (pendingAck?.requestId === reqId) setStatus(`等待设备确认超时 (>3s) · ${reqId}`, 'warn');
+    }, 3000),
+    errTimer: setTimeout(() => {
+      if (pendingAck?.requestId === reqId) {
+        setStatus(`参数下发无响应 (>5s) · ${reqId}`, 'err');
+        pendingAck = null;
+      }
+    }, 5000)
+  };
+}
+
 $('send').addEventListener('click', async () => {
   const id = $('device-select').value;
   if (!id) { setStatus('请先选择设备', 'warn'); return; }
@@ -659,28 +733,38 @@ $('send').addEventListener('click', async () => {
   setStatus('下发中…');
   try {
     const res = await fetch(`/api/devices/${encodeURIComponent(id)}/params`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: buildWriteHeaders(),
       body: JSON.stringify({ params })
     });
     const body = await res.json();
+    if (res.status === 401) $('auth-box').classList.add('show');
     if (!res.ok) {
       setStatus(`失败：${body.error}`, 'err');
       return;
     }
-    const reqId = body.requestId;
-    setStatus(`已下发 ${reqId}，等待设备确认`);
-    pendingAck = {
-      requestId: reqId,
-      warnTimer: setTimeout(() => {
-        if (pendingAck?.requestId === reqId) setStatus(`等待设备确认超时 (>3s) · ${reqId}`, 'warn');
-      }, 3000),
-      errTimer: setTimeout(() => {
-        if (pendingAck?.requestId === reqId) {
-          setStatus(`参数下发无响应 (>5s) · ${reqId}`, 'err');
-          pendingAck = null;
-        }
-      }, 5000)
-    };
+    startAckWatch(body.requestId);
+  } catch (e) {
+    setStatus(`网络错误：${e.message}`, 'err');
+  }
+});
+
+$('rollback').addEventListener('click', async () => {
+  const id = $('device-select').value;
+  if (!id) { setStatus('请先选择设备', 'warn'); return; }
+  clearPendingAck();
+  setStatus('回滚中…');
+  try {
+    const res = await fetch(`/api/devices/${encodeURIComponent(id)}/params/rollback`, {
+      method: 'POST', headers: buildWriteHeaders()
+    });
+    const body = await res.json();
+    if (res.status === 401) $('auth-box').classList.add('show');
+    if (!res.ok) {
+      setStatus(`回滚失败：${body.error}`, 'err');
+      return;
+    }
+    if (body.params) applyParamsToSliders(body.params);
+    startAckWatch(body.requestId);
   } catch (e) {
     setStatus(`网络错误：${e.message}`, 'err');
   }

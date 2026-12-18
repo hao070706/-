@@ -192,6 +192,39 @@ export function getLatestParams(db, deviceId) {
   `).get(deviceId) ?? null;
 }
 
+export function listParamSets(db, deviceId, limit = 10) {
+  return db.prepare(`
+    SELECT request_id AS requestId, params_json AS paramsJson, created_at AS createdAt,
+           ack_at AS ackAt, accepted, reason
+      FROM param_sets WHERE device_id = ? ORDER BY id DESC LIMIT ?
+  `).all(deviceId, Math.min(Math.max(limit, 1), 50));
+}
+
+export function getPreviousParamSet(db, deviceId) {
+  return db.prepare(`
+    SELECT request_id AS requestId, params_json AS paramsJson, created_at AS createdAt,
+           ack_at AS ackAt, accepted, reason
+      FROM param_sets WHERE device_id = ? ORDER BY id DESC LIMIT 1 OFFSET 1
+  `).get(deviceId) ?? null;
+}
+
+export function getEffectiveRateHz(db, deviceId, fallback = 20) {
+  const row = db.prepare(`
+    SELECT params_json AS paramsJson
+      FROM param_sets
+     WHERE device_id = ? AND accepted = 1
+     ORDER BY id DESC LIMIT 1
+  `).get(deviceId);
+  if (!row?.paramsJson) return fallback;
+  try {
+    const parsed = JSON.parse(row.paramsJson);
+    if (typeof parsed.rateHz === 'number' && parsed.rateHz >= 1 && parsed.rateHz <= 50) {
+      return parsed.rateHz;
+    }
+  } catch { /* ignore */ }
+  return fallback;
+}
+
 export function listEvents(db, deviceId, limit = 50) {
   return db.prepare(`
     SELECT ts, recv_at AS recvAt, level, code, msg

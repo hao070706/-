@@ -3,10 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Embedded device telemetry cloud - phase 1 skeleton",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "description": "Embedded device telemetry cloud - phase 1",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:unit": "node --test test/protocol.test.js test/db.test.js",
+    "test:e2e": "node --test test/e2e.test.js"
   },
   "dependencies": {
     "aedes": "^0.51.3",
