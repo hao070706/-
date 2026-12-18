@@ -365,10 +365,10 @@ export async function startServer(options = {}) {
         broadcast({ type: 'devices', devices: listDevices(db) });
         return;
       }
-      // 按设备生效 rateHz 动态计算最小上报间隔（留 30% 抖动余量）
+      // 按设备生效 rateHz 动态计算最小上报间隔（仅针对本会话内已有上一帧遥测时限频，避免上线 status 误伤首帧）
       const effectiveRateHz = getDeviceRateHz(t.telemetry);
       const minIntervalMs = Math.max(15, Math.floor((1000 / effectiveRateHz) * 0.7));
-      if (state?.lastRecv != null && now - state.lastRecv < minIntervalMs) {
+      if (state?.lastSeq != null && state?.lastRecv != null && now - state.lastRecv < minIntervalMs) {
         bumpCounter('rate_dropped');
         return;
       }
