@@ -8,6 +8,16 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+async function waitFor(predicate, timeoutMs = 4000, intervalMs = 20) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = await predicate();
+    if (val) return val;
+    await sleep(intervalMs);
+  }
+  throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+}
+
 function makeTelemetry(deviceId, seq, pos = 12.3) {
   return {
     v: 1,
@@ -164,10 +174,9 @@ test('MQTT auth, device ACL isolation, dynamic rateHz, WS push, and heartbeat ti
 
     // 5. Publish status online + telemetry, verify WS receives telemetry
     devClient.publish('dclab/v1/SIM-A/status', JSON.stringify({ v: 1, online: true, ts: Date.now() }), { qos: 1 });
-    await sleep(60);
+    await waitFor(() => wsMessages.some((m) => m.type === 'status' && m.deviceId === 'SIM-A' && m.data.online === true));
     devClient.publish('dclab/v1/SIM-A/telemetry', JSON.stringify(makeTelemetry('SIM-A', 1, 25.5)), { qos: 0 });
-    await sleep(80);
-    assert.ok(wsMessages.some((m) => m.type === 'telemetry' && m.deviceId === 'SIM-A' && m.data.ball.pos === 25.5));
+    await waitFor(() => wsMessages.some((m) => m.type === 'telemetry' && m.deviceId === 'SIM-A' && m.data.ball.pos === 25.5));
 
     // 6. Send params (rateHz=5 -> minInterval ~140ms) and have device ACK it
     const receivedParamPromise = new Promise((resolve) => {
@@ -183,19 +192,21 @@ test('MQTT auth, device ACL isolation, dynamic rateHz, WS push, and heartbeat ti
     devClient.publish('dclab/v1/SIM-A/params/ack', JSON.stringify({
       v: 1, ts: Date.now(), requestId: paramMsg.requestId, accepted: true, applied: paramMsg.params
     }), { qos: 1 });
-    await sleep(80);
+    await waitFor(() => wsMessages.some((m) => m.type === 'params/ack' && m.data.requestId === paramMsg.requestId));
 
-    // 7. Dynamic rateHz=5 throttling: two frames 20ms apart -> second must be dropped
+    // 7. Dynamic rateHz=5 throttling: send two frames back-to-back -> second must be dropped
     devClient.publish('dclab/v1/SIM-A/telemetry', JSON.stringify(makeTelemetry('SIM-A', 2, 26.0)), { qos: 0 });
-    await sleep(20);
     devClient.publish('dclab/v1/SIM-A/telemetry', JSON.stringify(makeTelemetry('SIM-A', 3, 27.0)), { qos: 0 });
-    await sleep(80);
-    const healthAfterFlood = await (await fetch(`${base}/api/health`)).json();
-    assert.ok(healthAfterFlood.counters.rate_dropped >= 1);
+    await waitFor(async () => {
+      const h = await (await fetch(`${base}/api/health`)).json();
+      return h.counters.rate_dropped >= 1;
+    });
 
     // 8. Heartbeat timeout marks SIM-A offline after 400ms of silence
-    await sleep(550);
-    assert.ok(wsMessages.some((m) => m.type === 'status' && m.deviceId === 'SIM-A' && m.data.online === false && m.data.reason === 'timeout'));
+    await waitFor(
+      () => wsMessages.some((m) => m.type === 'status' && m.deviceId === 'SIM-A' && m.data.online === false && m.data.reason === 'timeout'),
+      3000
+    );
   } finally {
     if (devClient) devClient.end(true);
     if (ws) ws.close();

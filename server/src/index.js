@@ -448,6 +448,7 @@ export async function startServer(options = {}) {
     await new Promise((r) => client.end(true, {}, r));
     for (const ws of clients) ws.close();
     await new Promise((r) => wss.close(() => r()));
+    server.closeAllConnections?.();
     await new Promise((r) => server.close(() => r()));
     await new Promise((r) => mqttServer.close(() => r()));
     await new Promise((r) => broker.close(() => r()));
