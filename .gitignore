@@ -6,6 +6,7 @@ data/
 __pycache__/
 *.pyc
 .DS_Store
+resume/
 .playwright-cli/
 *.yml
 !.github/workflows/*.yml

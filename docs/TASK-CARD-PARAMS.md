@@ -48,7 +48,7 @@ py -m pip install paho-mqtt -i https://mirrors.aliyun.com/pypi/simple/ --trusted
 - Node/npm 用 `npm.cmd`（`.ps1` 被执行策略拦）
 - 若 `npm.cmd` 找不到，先加 PATH：
   ```powershell
-  $env:Path += ";C:\Users\a1829\.workbuddy\binaries\node\versions\22.23.4-6"
+  $env:Path += ";<NODE_BIN_DIR>"
   ```
 
 ## 验收步骤
@@ -58,7 +58,7 @@ py -m pip install paho-mqtt -i https://mirrors.aliyun.com/pypi/simple/ --trusted
 终端 A（`device-cloud-lab/server` 目录）：
 
 ```powershell
-cd C:\Users\a1829\WorkBuddy\2026-12-06-14-52-12\device-cloud-lab\server
+cd <PROJECT_ROOT>\server
 npm.cmd start
 ```
 
@@ -74,7 +74,7 @@ npm.cmd start
 终端 B（`device-cloud-lab/simulator` 目录）：
 
 ```powershell
-cd C:\Users\a1829\WorkBuddy\2026-12-06-14-52-12\device-cloud-lab\simulator
+cd <PROJECT_ROOT>\simulator
 py simulate.py --device SIM-001
 ```
 

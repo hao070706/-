@@ -36,19 +36,19 @@ py -c "import paho.mqtt; print('ok')"
 
 ### 常见问题：PowerShell 提示"无法将 npm 识别为 cmdlet"
 
-原因：Node 装在 `C:\Users\a1829\.workbuddy\binaries\node\versions\22.23.4-6\`，但自己新开的 PowerShell 窗口没继承这个 PATH。
+原因：Node 装在本地自定义目录（如 `<NODE_BIN_DIR>`），但新开的 PowerShell 窗口未继承该 PATH。
 
 临时修复（当前窗口生效）：
 
 ```powershell
-$env:Path += ";C:\Users\a1829\.workbuddy\binaries\node\versions\22.23.4-6"
+$env:Path += ";<NODE_BIN_DIR>"
 npm.cmd --version
 ```
 
 永久修复（重开 PowerShell 后生效）：
 
 ```powershell
-[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";C:\Users\a1829\.workbuddy\binaries\node\versions\22.23.4-6", "User")
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";<NODE_BIN_DIR>", "User")
 ```
 
 注意：该路径带版本号，Node 升级后需更新；长期方案是安装正式 Node.js LTS 并加入 PATH。
