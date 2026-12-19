@@ -1,5 +1,9 @@
 # Device Cloud Lab · 嵌入式设备遥测与远程调参云平台
 
+[![CI](https://github.com/hao070706/device-cloud-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/hao070706/device-cloud-lab/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hao070706/device-cloud-lab)](https://github.com/hao070706/device-cloud-lab/releases)
+[![GHCR](https://img.shields.io/badge/GHCR-device--cloud--lab-blue?logo=docker)](https://github.com/hao070706/device-cloud-lab/pkgs/container/device-cloud-lab)
+
 面向平衡滚球等嵌入式控制设备的轻量级物联网云平台原型，涵盖 **MQTT 遥测上报 → 协议校验与 SQLite 持久化 → WebSocket 实时推流 → 交互式 3D 模型与实时曲线 → 在线调参 / 回滚 / ACK 闭环** 完整链路。
 
 ## 系统架构
@@ -44,7 +48,12 @@ python simulate.py --device SIM-001
 ### Docker 一键启动
 
 ```bash
+# 本地构建并启动服务端 + 物理模拟器
 docker compose up --build
+
+# 或直接拉取 GHCR 预构建镜像运行服务端
+docker pull ghcr.io/hao070706/device-cloud-lab:latest
+docker run -d --name device-cloud-lab -p 3000:3000 -p 1883:1883 ghcr.io/hao070706/device-cloud-lab:latest
 ```
 
 ## 环境变量配置

@@ -1,0 +1,13 @@
+.git
+.github
+data
+docs
+resume
+simulator
+server/node_modules
+server/test
+*.db
+*.db-shm
+*.db-wal
+README.md
+docker-compose.yml
